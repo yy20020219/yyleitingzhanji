@@ -18,6 +18,18 @@ const GAME_CONFIG = {
         SMALL: { name: '小型敌机', health: 20, speed: 2, score: 100, width: 40, height: 40, color: '#ff6600' },
         MEDIUM: { name: '中型敌机', health: 50, speed: 1.5, score: 300, width: 60, height: 60, color: '#ff3300' },
         BOSS: { name: 'Boss', health: 300, speed: 1, score: 1000, width: 120, height: 120, color: '#990000' }
+    },
+    powerUpTypes: {
+        WEAPON_SPREAD: { name: '散射弹', color: '#ff00ff', type: 'weapon', weaponIndex: 1 },
+        WEAPON_LASER: { name: '激光', color: '#ff0000', type: 'weapon', weaponIndex: 2 },
+        WEAPON_UPGRADE: { name: '武器升级', color: '#ffff00', type: 'upgrade' },
+        HEALTH: { name: '生命恢复', color: '#00ff00', type: 'health' },
+        SHIELD: { name: '护盾', color: '#00ffff', type: 'shield' }
+    },
+    dropRates: {
+        SMALL: 0.15,
+        MEDIUM: 0.35,
+        BOSS: 1.0
     }
 };
 
@@ -43,6 +55,7 @@ class Game {
         this.bullets = [];
         this.enemyBullets = [];
         this.enemies = [];
+        this.powerUps = [];
         this.explosions = [];
         this.particles = [];
         this.stars = [];
@@ -158,6 +171,7 @@ class Game {
         this.bullets = [];
         this.enemyBullets = [];
         this.enemies = [];
+        this.powerUps = [];
         this.explosions = [];
         this.particles = [];
         this.enemySpawnTimer = 0;
@@ -233,6 +247,16 @@ class Game {
         const weaponTypes = Object.keys(GAME_CONFIG.weaponTypes);
         document.getElementById('weaponType').textContent = 
             GAME_CONFIG.weaponTypes[weaponTypes[this.player.currentWeaponIndex]].name;
+        
+        const weaponLevel = this.player.weaponLevels[this.player.currentWeaponIndex];
+        document.getElementById('weaponLevel').textContent = 'Lv.' + weaponLevel;
+        
+        const shieldStatus = document.getElementById('shieldStatus');
+        if (this.player.shieldActive) {
+            shieldStatus.classList.remove('hidden');
+        } else {
+            shieldStatus.classList.add('hidden');
+        }
     }
     
     gameLoop(currentTime = performance.now()) {
@@ -254,6 +278,7 @@ class Game {
         
         this.spawnEnemies();
         this.updateEnemies();
+        this.updatePowerUps();
         this.updateBullets();
         this.updateEnemyBullets();
         this.updateExplosions();
@@ -321,8 +346,38 @@ class Game {
                     this.score += enemy.score;
                     this.createExplosion(enemy.x + enemy.width / 2, enemy.y + enemy.height / 2, enemy.type);
                     this.createParticles(enemy.x + enemy.width / 2, enemy.y + enemy.height / 2, enemy.color);
+                    
+                    this.tryDropPowerUp(enemy);
                 }
                 this.enemies.splice(i, 1);
+            }
+        }
+    }
+    
+    tryDropPowerUp(enemy) {
+        const dropRate = GAME_CONFIG.dropRates[enemy.type] || 0.2;
+        
+        if (Math.random() < dropRate) {
+            const powerUpTypes = Object.keys(GAME_CONFIG.powerUpTypes);
+            const randomType = powerUpTypes[Math.floor(Math.random() * powerUpTypes.length)];
+            
+            const powerUp = new PowerUp(
+                enemy.x + enemy.width / 2 - 15,
+                enemy.y + enemy.height / 2,
+                randomType
+            );
+            
+            this.powerUps.push(powerUp);
+        }
+    }
+    
+    updatePowerUps() {
+        for (let i = this.powerUps.length - 1; i >= 0; i--) {
+            const powerUp = this.powerUps[i];
+            powerUp.update(this.deltaTime);
+            
+            if (powerUp.y > GAME_CONFIG.height + 50) {
+                this.powerUps.splice(i, 1);
             }
         }
     }
@@ -406,6 +461,41 @@ class Game {
                 this.createExplosion(enemy.x + enemy.width / 2, enemy.y + enemy.height / 2, enemy.type);
             }
         }
+        
+        this.checkPowerUpCollisions();
+    }
+    
+    checkPowerUpCollisions() {
+        for (let i = this.powerUps.length - 1; i >= 0; i--) {
+            const powerUp = this.powerUps[i];
+            
+            if (this.isColliding(powerUp, this.player)) {
+                this.applyPowerUp(powerUp);
+                this.createParticles(powerUp.x + powerUp.width / 2, powerUp.y + powerUp.height / 2, powerUp.config.color);
+                this.powerUps.splice(i, 1);
+            }
+        }
+    }
+    
+    applyPowerUp(powerUp) {
+        const config = powerUp.config;
+        
+        switch (config.type) {
+            case 'weapon':
+                this.player.switchWeapon(config.weaponIndex);
+                break;
+            case 'upgrade':
+                this.player.upgradeWeapon();
+                break;
+            case 'health':
+                this.player.health = Math.min(this.player.health + 30, GAME_CONFIG.maxHealth);
+                break;
+            case 'shield':
+                this.player.activateShield();
+                break;
+        }
+        
+        this.updateUI();
     }
     
     isColliding(a, b) {
@@ -442,6 +532,10 @@ class Game {
         
         for (let enemy of this.enemies) {
             enemy.render(this.ctx);
+        }
+        
+        for (let powerUp of this.powerUps) {
+            powerUp.render(this.ctx);
         }
         
         this.player.render(this.ctx);
@@ -481,6 +575,13 @@ class Player {
         this.lastShotTime = 0;
         this.invincibleTimer = 0;
         this.invincibleDuration = 1500;
+        
+        this.weaponLevels = [1, 1, 1];
+        this.maxWeaponLevel = 5;
+        
+        this.shieldActive = false;
+        this.shieldTimer = 0;
+        this.shieldDuration = 8000;
     }
     
     switchWeapon(index) {
@@ -489,9 +590,27 @@ class Player {
         }
     }
     
+    upgradeWeapon() {
+        if (this.weaponLevels[this.currentWeaponIndex] < this.maxWeaponLevel) {
+            this.weaponLevels[this.currentWeaponIndex]++;
+        }
+    }
+    
+    activateShield() {
+        this.shieldActive = true;
+        this.shieldTimer = this.shieldDuration;
+    }
+    
     update(keys, mouse, isDragging, deltaTime) {
         if (this.invincibleTimer > 0) {
             this.invincibleTimer -= deltaTime;
+        }
+        
+        if (this.shieldActive) {
+            this.shieldTimer -= deltaTime;
+            if (this.shieldTimer <= 0) {
+                this.shieldActive = false;
+            }
         }
         
         if (isDragging) {
@@ -513,34 +632,105 @@ class Player {
     
     shoot(bullets, deltaTime) {
         const weaponType = GAME_CONFIG.weaponTypes[this.weaponTypes[this.currentWeaponIndex]];
+        const weaponLevel = this.weaponLevels[this.currentWeaponIndex];
         
-        if (Date.now() - this.lastShotTime >= weaponType.fireRate) {
+        const fireRateMultiplier = 1 - (weaponLevel - 1) * 0.1;
+        const actualFireRate = weaponType.fireRate * fireRateMultiplier;
+        
+        if (Date.now() - this.lastShotTime >= actualFireRate) {
             this.lastShotTime = Date.now();
             
             const bulletX = this.x + this.width / 2;
             const bulletY = this.y;
+            const damage = weaponType.damage * (1 + (weaponLevel - 1) * 0.2);
             
             switch (this.weaponTypes[this.currentWeaponIndex]) {
                 case 'NORMAL':
-                    bullets.push(new Bullet(bulletX - 3, bulletY, 0, -weaponType.speed, weaponType.damage, weaponType.color, 'normal'));
+                    bullets.push(new Bullet(bulletX - 3, bulletY, 0, -weaponType.speed, damage, weaponType.color, 'normal'));
+                    
+                    if (weaponLevel >= 2) {
+                        bullets.push(new Bullet(bulletX - 18, bulletY + 10, 0, -weaponType.speed, damage * 0.8, weaponType.color, 'normal'));
+                        bullets.push(new Bullet(bulletX + 12, bulletY + 10, 0, -weaponType.speed, damage * 0.8, weaponType.color, 'normal'));
+                    }
+                    
+                    if (weaponLevel >= 3) {
+                        bullets.push(new Bullet(bulletX - 3, bulletY, -1, -weaponType.speed, damage * 0.7, weaponType.color, 'normal'));
+                        bullets.push(new Bullet(bulletX - 3, bulletY, 1, -weaponType.speed, damage * 0.7, weaponType.color, 'normal'));
+                    }
+                    
+                    if (weaponLevel >= 4) {
+                        bullets.push(new Bullet(bulletX - 18, bulletY + 10, -1, -weaponType.speed, damage * 0.6, weaponType.color, 'normal'));
+                        bullets.push(new Bullet(bulletX + 12, bulletY + 10, 1, -weaponType.speed, damage * 0.6, weaponType.color, 'normal'));
+                    }
+                    
+                    if (weaponLevel >= 5) {
+                        bullets.push(new Bullet(bulletX - 3, bulletY, -2, -weaponType.speed * 0.95, damage * 0.5, weaponType.color, 'normal'));
+                        bullets.push(new Bullet(bulletX - 3, bulletY, 2, -weaponType.speed * 0.95, damage * 0.5, weaponType.color, 'normal'));
+                    }
                     break;
                     
                 case 'SPREAD':
-                    bullets.push(new Bullet(bulletX - 3, bulletY, 0, -weaponType.speed, weaponType.damage, weaponType.color, 'normal'));
-                    bullets.push(new Bullet(bulletX - 3, bulletY, -2, -weaponType.speed, weaponType.damage, weaponType.color, 'normal'));
-                    bullets.push(new Bullet(bulletX - 3, bulletY, 2, -weaponType.speed, weaponType.damage, weaponType.color, 'normal'));
-                    bullets.push(new Bullet(bulletX - 3, bulletY, -4, -weaponType.speed * 0.9, weaponType.damage, weaponType.color, 'normal'));
-                    bullets.push(new Bullet(bulletX - 3, bulletY, 4, -weaponType.speed * 0.9, weaponType.damage, weaponType.color, 'normal'));
+                    bullets.push(new Bullet(bulletX - 3, bulletY, 0, -weaponType.speed, damage, weaponType.color, 'normal'));
+                    bullets.push(new Bullet(bulletX - 3, bulletY, -2, -weaponType.speed, damage, weaponType.color, 'normal'));
+                    bullets.push(new Bullet(bulletX - 3, bulletY, 2, -weaponType.speed, damage, weaponType.color, 'normal'));
+                    
+                    if (weaponLevel >= 2) {
+                        bullets.push(new Bullet(bulletX - 3, bulletY, -4, -weaponType.speed * 0.9, damage * 0.8, weaponType.color, 'normal'));
+                        bullets.push(new Bullet(bulletX - 3, bulletY, 4, -weaponType.speed * 0.9, damage * 0.8, weaponType.color, 'normal'));
+                    }
+                    
+                    if (weaponLevel >= 3) {
+                        bullets.push(new Bullet(bulletX - 3, bulletY, -6, -weaponType.speed * 0.85, damage * 0.7, weaponType.color, 'normal'));
+                        bullets.push(new Bullet(bulletX - 3, bulletY, 6, -weaponType.speed * 0.85, damage * 0.7, weaponType.color, 'normal'));
+                    }
+                    
+                    if (weaponLevel >= 4) {
+                        bullets.push(new Bullet(bulletX - 18, bulletY + 10, 0, -weaponType.speed, damage * 0.6, weaponType.color, 'normal'));
+                        bullets.push(new Bullet(bulletX + 12, bulletY + 10, 0, -weaponType.speed, damage * 0.6, weaponType.color, 'normal'));
+                    }
+                    
+                    if (weaponLevel >= 5) {
+                        bullets.push(new Bullet(bulletX - 18, bulletY + 10, -2, -weaponType.speed * 0.9, damage * 0.5, weaponType.color, 'normal'));
+                        bullets.push(new Bullet(bulletX + 12, bulletY + 10, 2, -weaponType.speed * 0.9, damage * 0.5, weaponType.color, 'normal'));
+                    }
                     break;
                     
                 case 'LASER':
-                    bullets.push(new Bullet(bulletX - 5, bulletY, 0, -weaponType.speed, weaponType.damage, weaponType.color, 'laser'));
+                    bullets.push(new Bullet(bulletX - 5, bulletY, 0, -weaponType.speed, damage, weaponType.color, 'laser'));
+                    
+                    if (weaponLevel >= 2) {
+                        bullets.push(new Bullet(bulletX - 20, bulletY + 15, 0, -weaponType.speed, damage * 0.8, weaponType.color, 'laser'));
+                        bullets.push(new Bullet(bulletX + 10, bulletY + 15, 0, -weaponType.speed, damage * 0.8, weaponType.color, 'laser'));
+                    }
+                    
+                    if (weaponLevel >= 3) {
+                        bullets.push(new Bullet(bulletX - 5, bulletY, -1, -weaponType.speed, damage * 0.7, weaponType.color, 'laser'));
+                        bullets.push(new Bullet(bulletX - 5, bulletY, 1, -weaponType.speed, damage * 0.7, weaponType.color, 'laser'));
+                    }
+                    
+                    if (weaponLevel >= 4) {
+                        bullets.push(new Bullet(bulletX - 20, bulletY + 15, -0.5, -weaponType.speed, damage * 0.6, weaponType.color, 'laser'));
+                        bullets.push(new Bullet(bulletX + 10, bulletY + 15, 0.5, -weaponType.speed, damage * 0.6, weaponType.color, 'laser'));
+                    }
+                    
+                    if (weaponLevel >= 5) {
+                        bullets.push(new Bullet(bulletX - 35, bulletY + 25, 0, -weaponType.speed * 0.95, damage * 0.5, weaponType.color, 'laser'));
+                        bullets.push(new Bullet(bulletX + 25, bulletY + 25, 0, -weaponType.speed * 0.95, damage * 0.5, weaponType.color, 'laser'));
+                    }
                     break;
             }
         }
     }
     
     takeDamage(amount) {
+        if (this.shieldActive) {
+            this.shieldTimer -= 1500;
+            if (this.shieldTimer <= 0) {
+                this.shieldActive = false;
+            }
+            return;
+        }
+        
         if (this.invincibleTimer <= 0) {
             this.health -= amount;
             this.invincibleTimer = this.invincibleDuration;
@@ -550,6 +740,23 @@ class Player {
     render(ctx) {
         if (this.invincibleTimer > 0 && Math.floor(this.invincibleTimer / 100) % 2 === 0) {
             ctx.globalAlpha = 0.5;
+        }
+        
+        if (this.shieldActive) {
+            ctx.save();
+            ctx.translate(this.x + this.width / 2, this.y + this.height / 2);
+            ctx.strokeStyle = '#00ffff';
+            ctx.lineWidth = 3;
+            ctx.shadowColor = '#00ffff';
+            ctx.shadowBlur = 20;
+            ctx.globalAlpha = 0.6 + Math.sin(Date.now() * 0.005) * 0.2;
+            
+            ctx.beginPath();
+            ctx.arc(0, 0, this.width * 0.9, 0, Math.PI * 2);
+            ctx.stroke();
+            
+            ctx.shadowBlur = 0;
+            ctx.restore();
         }
         
         ctx.save();
@@ -581,6 +788,17 @@ class Player {
         ctx.arc(0, -this.height / 4, 5, 0, Math.PI * 2);
         ctx.fill();
         ctx.shadowBlur = 0;
+        
+        const weaponLevel = this.weaponLevels[this.currentWeaponIndex];
+        if (weaponLevel > 1) {
+            ctx.fillStyle = '#ffff00';
+            ctx.shadowColor = '#ffff00';
+            ctx.shadowBlur = 10;
+            ctx.font = 'bold 10px Arial';
+            ctx.textAlign = 'center';
+            ctx.fillText('Lv.' + weaponLevel, 0, -this.height / 4 + 12);
+            ctx.shadowBlur = 0;
+        }
         
         const flameOffset = Math.random() * 10;
         ctx.fillStyle = '#ff6600';
@@ -876,6 +1094,95 @@ class Particle {
         ctx.beginPath();
         ctx.arc(this.x, this.y, this.size * this.life, 0, Math.PI * 2);
         ctx.fill();
+        ctx.restore();
+    }
+}
+
+// ==================== 道具类 ====================
+class PowerUp {
+    constructor(x, y, type) {
+        this.x = x;
+        this.y = y;
+        this.type = type;
+        this.config = GAME_CONFIG.powerUpTypes[type];
+        this.width = 30;
+        this.height = 30;
+        this.speed = 2;
+        this.rotation = 0;
+        this.pulseTimer = 0;
+    }
+    
+    update(deltaTime) {
+        this.y += this.speed;
+        this.rotation += 0.05;
+        this.pulseTimer += deltaTime;
+    }
+    
+    render(ctx) {
+        ctx.save();
+        ctx.translate(this.x + this.width / 2, this.y + this.height / 2);
+        ctx.rotate(this.rotation);
+        
+        const pulse = 1 + Math.sin(this.pulseTimer * 0.005) * 0.1;
+        ctx.scale(pulse, pulse);
+        
+        ctx.shadowColor = this.config.color;
+        ctx.shadowBlur = 15;
+        
+        ctx.fillStyle = this.config.color;
+        ctx.beginPath();
+        for (let i = 0; i < 6; i++) {
+            const angle = (i * Math.PI * 2) / 6 - Math.PI / 2;
+            const x = Math.cos(angle) * (this.width / 2);
+            const y = Math.sin(angle) * (this.height / 2);
+            if (i === 0) {
+                ctx.moveTo(x, y);
+            } else {
+                ctx.lineTo(x, y);
+            }
+        }
+        ctx.closePath();
+        ctx.fill();
+        
+        ctx.fillStyle = 'rgba(255, 255, 255, 0.8)';
+        ctx.beginPath();
+        for (let i = 0; i < 6; i++) {
+            const angle = (i * Math.PI * 2) / 6 - Math.PI / 2;
+            const x = Math.cos(angle) * (this.width / 4);
+            const y = Math.sin(angle) * (this.height / 4);
+            if (i === 0) {
+                ctx.moveTo(x, y);
+            } else {
+                ctx.lineTo(x, y);
+            }
+        }
+        ctx.closePath();
+        ctx.fill();
+        
+        ctx.fillStyle = this.config.color;
+        ctx.font = 'bold 12px Arial';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        
+        let icon = '';
+        switch (this.config.type) {
+            case 'weapon':
+                icon = 'W';
+                break;
+            case 'upgrade':
+                icon = '↑';
+                break;
+            case 'health':
+                icon = '+';
+                break;
+            case 'shield':
+                icon = 'S';
+                break;
+        }
+        
+        ctx.fillText(icon, 0, 0);
+        
+        ctx.shadowBlur = 0;
         ctx.restore();
     }
 }
